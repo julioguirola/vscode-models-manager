@@ -11,6 +11,7 @@ struct Provider {
     npm: String,
     name: String,
     models: HashMap<String, Model>,
+    api: String,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -21,6 +22,47 @@ struct Model {
     tool_call: bool,
     limit: ModelLimit,
     reasoning_options: Option<Vec<ReasoningOptions>>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+struct VCModel {
+    id: String,
+    name: String,
+    url: String,
+    #[serde(rename = "toolCalling")]
+    tool_calling: bool,
+    vision: bool,
+    thinking: bool,
+    #[serde(rename = "supportsReasoningEffort")]
+    supports_reasoning_effort: Option<Vec<String>>,
+    #[serde(rename = "maxInputTokens")]
+    max_input_tokens: u32,
+    #[serde(rename = "maxOutputTokens")]
+    max_output_tokens: u32,
+}
+
+impl Model {
+    fn to_vsc_model(&self, url: &str) -> VCModel {
+        let sse = match &self.reasoning_options {
+            Some(options) => options
+                .iter()
+                .filter_map(|opt| opt.values.clone())
+                .flatten()
+                .collect(),
+            None => None,
+        };
+        VCModel {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            url: url.to_string(),
+            tool_calling: self.tool_call,
+            vision: true,
+            thinking: self.reasoning,
+            supports_reasoning_effort: sse,
+            max_input_tokens: self.limit.context,
+            max_output_tokens: self.limit.output,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -44,29 +86,34 @@ enum Resultado {
 
 type Providers = HashMap<String, Provider>;
 
-#[derive(Deserialize, Debug, Clone)]
+fn update_vsc_vendors(models_dev: &Providers, actual: &mut VCVendors) -> Result<()> {
+    for vendor in actual.iter_mut() {
+        if let Some(provider) = models_dev.get(&vendor.id) {
+            vendor.models = provider
+                .models
+                .values()
+                .map(|model| model.to_vsc_model(&provider.api))
+                .collect();
+        } else {
+            return Err(anyhow::anyhow!(
+                "Proveedor no encontrado en models.dev: {}",
+                vendor.id
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
 struct VCVendor {
     name: String,
+    id: String,
     vendor: String,
     #[serde(rename = "apiKey")]
     api_key: String,
     #[serde(rename = "apiType")]
     api_type: String,
     models: Vec<VCModel>,
-}
-
-#[derive(Deserialize, Debug, Clone)]
-struct VCModel {
-    id: String,
-    name: String,
-    url: String,
-    #[serde(rename = "toolCalling")]
-    tool_calling: bool,
-    vision: bool,
-    #[serde(rename = "maxInputTokens")]
-    max_input_tokens: u32,
-    #[serde(rename = "maxOutputTokens")]
-    max_output_tokens: u32,
 }
 
 type VCVendors = Vec<VCVendor>;
@@ -128,6 +175,24 @@ async fn handler(args: &[String]) -> Result<Vec<Resultado>> {
                 }
                 Err(anyhow::anyhow!("Provider no encontrado: {}", provider))
             }
+        }
+        "update" => {
+            let mut vcv_vendors = get_vc_vendors()?;
+            let providers = get_providers().await?;
+            update_vsc_vendors(&providers, &mut vcv_vendors)?;
+            let vcv_json = format!(
+                "/home/{}/.config/Code/User/chatLanguageModels.json",
+                env::var("USER").unwrap()
+            );
+            std::fs::write(
+                vcv_json,
+                serde_json::to_string_pretty(&vcv_vendors)
+                    .context("Fallo al serializar los proveedores")?,
+            )
+            .context("Fallo al escribir el archivo chatLanguageModels.json")?;
+            Ok(vec![Resultado::String(
+                "Actualización completada con éxito".to_string(),
+            )])
         }
         _ => Err(anyhow::anyhow!("Accion desconocida")),
     }
