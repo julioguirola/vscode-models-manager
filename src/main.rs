@@ -13,7 +13,7 @@ struct Provider {
     models: HashMap<String, Model>,
 }
 
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Debug, Clone)]
 struct Model {
     id: String,
     name: String,
@@ -23,14 +23,14 @@ struct Model {
     reasoning_options: Option<Vec<ReasoningOptions>>,
 }
 
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Debug, Clone)]
 struct ReasoningOptions {
     #[serde(rename = "type")]
     tipo: String,
     values: Option<Vec<Option<String>>>,
 }
 
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Debug, Clone)]
 struct ModelLimit {
     context: u32,
     output: u32,
@@ -48,6 +48,17 @@ impl fmt::Display for Resultado {
                 p.npm,
                 p.models.len()
             ),
+            Resultado::Model(m) => write!(
+                f,
+                "{}\nID: {}\nReasoning: {}\nTool call: {}\nContext limit: {}\nOutput limit: {}\n Reasoning options: {:?}",
+                m.name,
+                m.id,
+                m.reasoning,
+                m.tool_call,
+                m.limit.context,
+                m.limit.output,
+                m.reasoning_options
+            ),
         }
     }
 }
@@ -55,6 +66,7 @@ impl fmt::Display for Resultado {
 enum Resultado {
     String(String),
     Provider(Provider),
+    Model(Model),
 }
 
 type Providers = HashMap<String, Provider>;
@@ -84,15 +96,26 @@ async fn handler(args: &[String]) -> Result<Vec<Resultado>> {
                 return Ok(result);
             }
             let second_arg = &args[2];
-            match second_arg.as_str() {
-                provider => {
-                    for (k, v) in providers {
-                        if k == provider {
-                            return Ok(vec![Resultado::Provider(v)]);
+            let provider = second_arg.as_str();
+            {
+                for (k, v) in providers {
+                    if k == provider {
+                        if args.len() == 4 {
+                            if args[3] == "models" {
+                                return Ok(v
+                                    .models
+                                    .values()
+                                    .cloned()
+                                    .map(Resultado::Model)
+                                    .collect());
+                            } else {
+                                return Err(anyhow::anyhow!("Commando desconocido: {}", args[3]));
+                            }
                         }
+                        return Ok(vec![Resultado::Provider(v)]);
                     }
-                    Err(anyhow::anyhow!("Provider no encontrado: {}", provider))
                 }
+                Err(anyhow::anyhow!("Provider no encontrado: {}", provider))
             }
         }
         _ => Err(anyhow::anyhow!("Accion desconocida")),
