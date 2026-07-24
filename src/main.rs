@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use reqwest::get;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, env, fmt};
 
 const API_URL: &str = "https://models.dev/api.json";
@@ -23,7 +23,7 @@ struct Model {
     reasoning_options: Option<Vec<ReasoningOptions>>,
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 struct ReasoningOptions {
     #[serde(rename = "type")]
     tipo: String,
@@ -34,33 +34,6 @@ struct ReasoningOptions {
 struct ModelLimit {
     context: u32,
     output: u32,
-}
-
-impl fmt::Display for Resultado {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match self {
-            Resultado::String(s) => write!(f, "{}", s),
-            Resultado::Provider(p) => write!(
-                f,
-                "{}\nID: {}\nApi type: {}\nModels: {}",
-                p.name,
-                p.id,
-                p.npm,
-                p.models.len()
-            ),
-            Resultado::Model(m) => write!(
-                f,
-                "{}\nID: {}\nReasoning: {}\nTool call: {}\nContext limit: {}\nOutput limit: {}\n Reasoning options: {:?}",
-                m.name,
-                m.id,
-                m.reasoning,
-                m.tool_call,
-                m.limit.context,
-                m.limit.output,
-                m.reasoning_options
-            ),
-        }
-    }
 }
 
 enum Resultado {
@@ -81,6 +54,7 @@ async fn get_providers() -> Result<Providers> {
 }
 
 async fn handler(args: &[String]) -> Result<Vec<Resultado>> {
+    // 0 -> vmm ; 1 -> providers ; 2 -> [provider] ; 3 -> models; 4 -> [model];
     if args.len() == 1 {
         println!("Uso: vmm <accion> [<opciones>]");
         return Err(anyhow::anyhow!("Argumentos insuficientes"));
@@ -100,25 +74,63 @@ async fn handler(args: &[String]) -> Result<Vec<Resultado>> {
             {
                 for (k, v) in providers {
                     if k == provider {
-                        if args.len() == 4 {
-                            if args[3] == "models" {
+                        if args.len() == 3 {
+                            return Ok(vec![Resultado::Provider(v)]);
+                        }
+                        if args[3] == "models" {
+                            if args.len() == 4 {
                                 return Ok(v
                                     .models
                                     .values()
                                     .cloned()
                                     .map(Resultado::Model)
                                     .collect());
-                            } else {
-                                return Err(anyhow::anyhow!("Commando desconocido: {}", args[3]));
                             }
+                            let fourth_arg = &args[4];
+                            let model = fourth_arg.as_str();
+                            for (mk, mv) in v.models {
+                                if mk == model {
+                                    return Ok(vec![Resultado::Model(mv)]);
+                                }
+                            }
+                            return Err(anyhow::anyhow!("Modelo no encontrado: {}", model));
+                        } else {
+                            return Err(anyhow::anyhow!("Commando desconocido: {}", args[3]));
                         }
-                        return Ok(vec![Resultado::Provider(v)]);
                     }
                 }
                 Err(anyhow::anyhow!("Provider no encontrado: {}", provider))
             }
         }
         _ => Err(anyhow::anyhow!("Accion desconocida")),
+    }
+}
+
+impl fmt::Display for Resultado {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Resultado::String(s) => write!(f, "{}", s),
+            Resultado::Provider(p) => write!(
+                f,
+                "{}\nID: {}\nApi type: {}\nModels: {}",
+                p.name,
+                p.id,
+                p.npm,
+                p.models.len()
+            ),
+            Resultado::Model(m) => write!(
+                f,
+                "{}\nID: {}\nReasoning: {}\nTool call: {}\nContext limit: {}\nOutput limit: {}\n Reasoning options: {}",
+                m.name,
+                m.id,
+                m.reasoning,
+                m.tool_call,
+                m.limit.context,
+                m.limit.output,
+                serde_json::to_string_pretty(&m.reasoning_options)
+                    .unwrap_or_else(|_| "Error".into())
+            ),
+        }
     }
 }
 
