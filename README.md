@@ -4,15 +4,16 @@ Herramienta CLI que actualiza el archivo de configuración de modelos de lenguaj
 
 ## ¿Qué hace?
 
-Obtiene la lista de proveedores y modelos disponibles desde `https://models.dev/api.json` y permite consultar/comparar contra el archivo de configuración local de VS Code (`~/.config/Code/User/chatLanguageModels.json`), para mantener sincronizados los modelos disponibles en el editor.
+Obtiene la lista de proveedores y modelos disponibles desde `https://models.dev/api.json` y permite consultarlos, compararlos contra el archivo de configuración local de VS Code (`~/.config/Code/User/chatLanguageModels.json`), y actualizarlo automáticamente para mantener sincronizados los modelos disponibles en el editor.
 
 ## Uso
 
 ```
-vmm providers                   # Lista todos los proveedores disponibles
-vmm providers <provider>        # Muestra información de un proveedor
-vmm providers <provider> models  # Lista los modelos de un proveedor
-vmm providers <provider> models <model>  # Muestra información de un modelo específico
+vmm providers                          # Lista todos los proveedores disponibles
+vmm providers <provider>               # Muestra información de un proveedor
+vmm providers <provider> models        # Lista los modelos de un proveedor
+vmm providers <provider> models <model> # Muestra información de un modelo específico
+vmm update                             # Actualiza chatLanguageModels.json con los datos más recientes
 ```
 
 ## Estructura de datos
