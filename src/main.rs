@@ -44,6 +44,33 @@ enum Resultado {
 
 type Providers = HashMap<String, Provider>;
 
+#[derive(Deserialize, Debug, Clone)]
+struct VCVendor {
+    name: String,
+    vendor: String,
+    #[serde(rename = "apiKey")]
+    api_key: String,
+    #[serde(rename = "apiType")]
+    api_type: String,
+    models: Vec<VCModel>,
+}
+
+#[derive(Deserialize, Debug, Clone)]
+struct VCModel {
+    id: String,
+    name: String,
+    url: String,
+    #[serde(rename = "toolCalling")]
+    tool_calling: bool,
+    vision: bool,
+    #[serde(rename = "maxInputTokens")]
+    max_input_tokens: u32,
+    #[serde(rename = "maxOutputTokens")]
+    max_output_tokens: u32,
+}
+
+type VCVendors = Vec<VCVendor>;
+
 async fn get_providers() -> Result<Providers> {
     let providers: Providers = get(API_URL)
         .await?
@@ -134,6 +161,18 @@ impl fmt::Display for Resultado {
     }
 }
 
+fn get_vc_vendors() -> Result<VCVendors> {
+    let vcv_json = format!(
+        "/home/{}/.config/Code/User/chatLanguageModels.json",
+        env::var("USER").unwrap()
+    );
+    let file_content = std::fs::read_to_string(vcv_json)
+        .context("Fallo al leer el archivo chatLanguageModels.json")?;
+    let vendors: VCVendors = serde_json::from_str(&file_content)
+        .context("Fallo al parsear el archivo chatLanguageModels.json")?;
+    Ok(vendors)
+}
+
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = env::args().collect();
@@ -182,5 +221,11 @@ mod tests {
         ];
         let result = handler(&args).await;
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_get_vc_vendors() {
+        let vendors = get_vc_vendors().unwrap();
+        assert!(!vendors.is_empty());
     }
 }
