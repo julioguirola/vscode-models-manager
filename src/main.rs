@@ -11,7 +11,7 @@ struct Provider {
     npm: String,
     name: String,
     models: HashMap<String, Model>,
-    api: String,
+    api: Option<String>,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -34,6 +34,7 @@ struct VCModel {
     vision: bool,
     thinking: bool,
     #[serde(rename = "supportsReasoningEffort")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     supports_reasoning_effort: Option<Vec<String>>,
     #[serde(rename = "maxInputTokens")]
     max_input_tokens: u32,
@@ -89,10 +90,11 @@ type Providers = HashMap<String, Provider>;
 fn update_vsc_vendors(models_dev: &Providers, actual: &mut VCVendors) -> Result<()> {
     for vendor in actual.iter_mut() {
         if let Some(provider) = models_dev.get(&vendor.id) {
+            let api = provider.api.as_ref().or(vendor.api.as_ref());
             vendor.models = provider
                 .models
                 .values()
-                .map(|model| model.to_vsc_model(&provider.api))
+                .map(|model| model.to_vsc_model(api.unwrap()))
                 .collect();
         } else {
             return Err(anyhow::anyhow!(
@@ -109,6 +111,7 @@ struct VCVendor {
     name: String,
     id: String,
     vendor: String,
+    api: Option<String>,
     #[serde(rename = "apiKey")]
     api_key: String,
     #[serde(rename = "apiType")]
@@ -202,14 +205,29 @@ impl fmt::Display for Resultado {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Resultado::String(s) => write!(f, "{}", s),
-            Resultado::Provider(p) => write!(
-                f,
-                "{}\nID: {}\nApi type: {}\nModels: {}",
-                p.name,
-                p.id,
-                p.npm,
-                p.models.len()
-            ),
+            Resultado::Provider(p) => match p.api {
+                Some(ref api) => {
+                    write!(
+                        f,
+                        "{}\nID: {}\nApi type: {}\nModels: {}\nUrl: {}",
+                        p.name,
+                        p.id,
+                        p.npm,
+                        p.models.len(),
+                        api
+                    )
+                }
+                None => {
+                    write!(
+                        f,
+                        "{}\nID: {}\nApi type: {}\nModels: {}",
+                        p.name,
+                        p.id,
+                        p.npm,
+                        p.models.len()
+                    )
+                }
+            },
             Resultado::Model(m) => write!(
                 f,
                 "{}\nID: {}\nReasoning: {}\nTool call: {}\nContext limit: {}\nOutput limit: {}\n Reasoning options: {}",
