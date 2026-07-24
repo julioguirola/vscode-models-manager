@@ -1,0 +1,151 @@
+use anyhow::{Context, Result};
+use reqwest::get;
+use serde::Deserialize;
+use std::{collections::HashMap, env, fmt};
+
+const API_URL: &str = "https://models.dev/api.json";
+
+#[derive(Deserialize, Debug)]
+struct Provider {
+    id: String,
+    npm: String,
+    name: String,
+    models: HashMap<String, Model>,
+}
+
+#[derive(Deserialize, Debug)]
+struct Model {
+    id: String,
+    name: String,
+    reasoning: bool,
+    tool_call: bool,
+    limit: ModelLimit,
+    reasoning_options: Option<Vec<ReasoningOptions>>,
+}
+
+#[derive(Deserialize, Debug)]
+struct ReasoningOptions {
+    #[serde(rename = "type")]
+    tipo: String,
+    values: Option<Vec<Option<String>>>,
+}
+
+#[derive(Deserialize, Debug)]
+struct ModelLimit {
+    context: u32,
+    output: u32,
+}
+
+impl fmt::Display for Resultado {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Resultado::String(s) => write!(f, "{}", s),
+            Resultado::Provider(p) => write!(
+                f,
+                "{}\nID: {}\nApi type: {}\nModels: {}",
+                p.name,
+                p.id,
+                p.npm,
+                p.models.len()
+            ),
+        }
+    }
+}
+
+enum Resultado {
+    String(String),
+    Provider(Provider),
+}
+
+type Providers = HashMap<String, Provider>;
+
+async fn get_providers() -> Result<Providers> {
+    let providers: Providers = get(API_URL)
+        .await?
+        .json::<Providers>()
+        .await
+        .context("Fallo al obtener proveedores")?;
+    Ok(providers)
+}
+
+async fn handler(args: &[String]) -> Result<Vec<Resultado>> {
+    if args.len() == 1 {
+        println!("Uso: vmm <accion> [<opciones>]");
+        return Err(anyhow::anyhow!("Argumentos insuficientes"));
+    }
+    let first_arg = &args[1];
+
+    match first_arg.as_str() {
+        "providers" => {
+            let providers = get_providers().await.unwrap();
+            if args.len() == 2 {
+                let result: Vec<Resultado> =
+                    providers.keys().cloned().map(Resultado::String).collect();
+                return Ok(result);
+            }
+            let second_arg = &args[2];
+            match second_arg.as_str() {
+                provider => {
+                    for (k, v) in providers {
+                        if k == provider {
+                            return Ok(vec![Resultado::Provider(v)]);
+                        }
+                    }
+                    Err(anyhow::anyhow!("Provider no encontrado: {}", provider))
+                }
+            }
+        }
+        _ => Err(anyhow::anyhow!("Accion desconocida")),
+    }
+}
+
+#[tokio::main]
+async fn main() {
+    let args: Vec<String> = env::args().collect();
+    let result = handler(&args).await.unwrap();
+    for item in result {
+        println!("{}", item);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_get_providers() {
+        let providers = get_providers().await.unwrap();
+        assert!(!providers.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_handler_providers() {
+        let args = vec!["vmm".to_string(), "providers".to_string()];
+        let result = handler(&args).await;
+        assert!(result.is_ok());
+        let result = result.unwrap();
+        assert!(!result.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_handler_unknown_provider() {
+        let args = vec![
+            "vmm".to_string(),
+            "providers".to_string(),
+            "unknown_provider".to_string(),
+        ];
+        let result = handler(&args).await;
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn test_handler_known_provider() {
+        let args = vec![
+            "vmm".to_string(),
+            "providers".to_string(),
+            "nvidia".to_string(),
+        ];
+        let result = handler(&args).await;
+        assert!(result.is_ok());
+    }
+}
