@@ -89,18 +89,27 @@ type Providers = HashMap<String, Provider>;
 
 fn update_vsc_vendors(models_dev: &Providers, actual: &mut VCVendors) -> Result<()> {
     for vendor in actual.iter_mut() {
-        if let Some(provider) = models_dev.get(&vendor.id) {
-            let api = provider.api.as_ref().or(vendor.api.as_ref());
-            vendor.models = provider
-                .models
-                .values()
-                .map(|model| model.to_vsc_model(api.unwrap()))
-                .collect();
+        if vendor.vendor != "customendpoint" {
+            continue;
+        }
+        if let Some(id) = &vendor.id {
+            if let Some(provider) = models_dev.get(id) {
+                let api = provider.api.as_ref();
+                vendor.models = Some(
+                    provider
+                        .models
+                        .values()
+                        .map(|model| model.to_vsc_model(api.unwrap()))
+                        .collect(),
+                );
+            } else {
+                return Err(anyhow::anyhow!(
+                    "Proveedor no encontrado en models.dev: {}",
+                    id
+                ));
+            }
         } else {
-            return Err(anyhow::anyhow!(
-                "Proveedor no encontrado en models.dev: {}",
-                vendor.id
-            ));
+            continue;
         }
     }
     Ok(())
@@ -109,14 +118,16 @@ fn update_vsc_vendors(models_dev: &Providers, actual: &mut VCVendors) -> Result<
 #[derive(Serialize, Deserialize, Debug, Clone)]
 struct VCVendor {
     name: String,
-    id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
     vendor: String,
-    api: Option<String>,
     #[serde(rename = "apiKey")]
     api_key: String,
     #[serde(rename = "apiType")]
-    api_type: String,
-    models: Vec<VCModel>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    api_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    models: Option<Vec<VCModel>>,
 }
 
 type VCVendors = Vec<VCVendor>;
