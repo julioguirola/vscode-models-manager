@@ -22,6 +22,7 @@ struct Model {
     tool_call: bool,
     limit: ModelLimit,
     reasoning_options: Option<Vec<ReasoningOptions>>,
+    status: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -99,6 +100,15 @@ fn update_vsc_vendors(models_dev: &Providers, actual: &mut VCVendors) -> Result<
                     provider
                         .models
                         .values()
+                        .filter(|m| {
+                            if let Some(status) = &m.status
+                                && status == "deprecated"
+                            {
+                                false
+                            } else {
+                                m.limit.context >= 100_100
+                            }
+                        })
                         .map(|model| model.to_vsc_model(api.unwrap()))
                         .collect(),
                 );
