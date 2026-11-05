@@ -1,7 +1,8 @@
 use anyhow::{Context, Result};
 use reqwest::get;
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, env, fmt};
+use std::collections::HashMap;
+use std::io::{BufRead, Write};
 
 const API_URL: &str = "https://models.dev/api.json";
 
@@ -25,7 +26,7 @@ struct Model {
     status: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Serialize, Debug, Clone)]
 struct VCModel {
     id: String,
     name: String,
@@ -67,7 +68,7 @@ impl Model {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Deserialize, Debug, Clone)]
 struct ReasoningOptions {
     #[serde(rename = "type")]
     tipo: String,
@@ -80,256 +81,187 @@ struct ModelLimit {
     output: u32,
 }
 
-enum Resultado {
-    String(String),
-    Provider(Provider),
-    Model(Model),
-}
-
-type Providers = HashMap<String, Provider>;
-
-fn update_vsc_vendors(models_dev: &Providers, actual: &mut VCVendors) -> Result<()> {
-    for vendor in actual.iter_mut() {
-        if vendor.vendor != "customendpoint" {
-            continue;
-        }
-        if let Some(id) = &vendor.id {
-            if let Some(provider) = models_dev.get(id) {
-                let api = provider.api.as_ref();
-                vendor.models = Some(
-                    provider
-                        .models
-                        .values()
-                        .filter(|m| {
-                            if let Some(status) = &m.status
-                                && status == "deprecated"
-                            {
-                                false
-                            } else {
-                                m.limit.context >= 100_100
-                            }
-                        })
-                        .map(|model| model.to_vsc_model(api.unwrap()))
-                        .collect(),
-                );
-            } else {
-                return Err(anyhow::anyhow!(
-                    "Proveedor no encontrado en models.dev: {}",
-                    id
-                ));
-            }
-        } else {
-            continue;
-        }
-    }
-    Ok(())
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone)]
-struct VCVendor {
-    name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    id: Option<String>,
-    vendor: String,
-    #[serde(rename = "apiKey")]
-    api_key: String,
-    #[serde(rename = "apiType")]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    api_type: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    models: Option<Vec<VCModel>>,
-}
-
-type VCVendors = Vec<VCVendor>;
-
-async fn get_providers() -> Result<Providers> {
-    let providers: Providers = get(API_URL)
+async fn get_providers() -> Result<HashMap<String, Provider>> {
+    let providers: HashMap<String, Provider> = get(API_URL)
         .await?
-        .json::<Providers>()
+        .json::<HashMap<String, Provider>>()
         .await
         .context("Fallo al obtener proveedores")?;
     Ok(providers)
 }
 
-async fn handler(args: &[String]) -> Result<Vec<Resultado>> {
-    // 0 -> vmm ; 1 -> providers ; 2 -> [provider] ; 3 -> models; 4 -> [model];
-    if args.len() == 1 {
-        println!("Uso: vmm <accion> [<opciones>]");
-        return Err(anyhow::anyhow!("Argumentos insuficientes"));
-    }
-    let first_arg = &args[1];
+/// Indica si un ID de modelo coincide con un patrón.
+///
+/// Soporta los siguientes comodines con `*`:
+/// - `*id`   -> termina con `id`
+/// - `id*`   -> empieza con `id`
+/// - `*id*`  -> contiene `id`
+/// - `id`    -> coincidencia exacta
+fn matches_pattern(id: &str, pattern: &str) -> bool {
+    let starts_star = pattern.starts_with('*');
+    let ends_star = pattern.ends_with('*');
+    let core = pattern.trim_matches('*');
 
-    match first_arg.as_str() {
-        "providers" => {
-            let providers = get_providers().await.unwrap();
-            if args.len() == 2 {
-                let result: Vec<Resultado> =
-                    providers.keys().cloned().map(Resultado::String).collect();
-                return Ok(result);
-            }
-            let second_arg = &args[2];
-            let provider = second_arg.as_str();
-            {
-                for (k, v) in providers {
-                    if k == provider {
-                        if args.len() == 3 {
-                            return Ok(vec![Resultado::Provider(v)]);
-                        }
-                        if args[3] == "models" {
-                            if args.len() == 4 {
-                                return Ok(v
-                                    .models
-                                    .values()
-                                    .cloned()
-                                    .map(Resultado::Model)
-                                    .collect());
-                            }
-                            let fourth_arg = &args[4];
-                            let model = fourth_arg.as_str();
-                            for (mk, mv) in v.models {
-                                if mk == model {
-                                    return Ok(vec![Resultado::Model(mv)]);
-                                }
-                            }
-                            return Err(anyhow::anyhow!("Modelo no encontrado: {}", model));
-                        } else {
-                            return Err(anyhow::anyhow!("Commando desconocido: {}", args[3]));
-                        }
-                    }
-                }
-                Err(anyhow::anyhow!("Provider no encontrado: {}", provider))
-            }
-        }
-        "update" => {
-            let mut vcv_vendors = get_vc_vendors()?;
-            let providers = get_providers().await?;
-            update_vsc_vendors(&providers, &mut vcv_vendors)?;
-            let vcv_json = format!(
-                "/home/{}/.config/Code/User/chatLanguageModels.json",
-                env::var("USER").unwrap()
-            );
-            std::fs::write(
-                vcv_json,
-                serde_json::to_string_pretty(&vcv_vendors)
-                    .context("Fallo al serializar los proveedores")?,
-            )
-            .context("Fallo al escribir el archivo chatLanguageModels.json")?;
-            Ok(vec![Resultado::String(
-                "Actualización completada con éxito".to_string(),
-            )])
-        }
-        _ => Err(anyhow::anyhow!("Accion desconocida")),
+    if core.is_empty() {
+        return true;
+    }
+
+    match (starts_star, ends_star) {
+        (true, true) => id.contains(core),
+        (true, false) => id.ends_with(core),
+        (false, true) => id.starts_with(core),
+        (false, false) => id == core,
     }
 }
 
-impl fmt::Display for Resultado {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Resultado::String(s) => write!(f, "{}", s),
-            Resultado::Provider(p) => match p.api {
-                Some(ref api) => {
-                    write!(
-                        f,
-                        "{}\nID: {}\nApi type: {}\nModels: {}\nUrl: {}",
-                        p.name,
-                        p.id,
-                        p.npm,
-                        p.models.len(),
-                        api
-                    )
-                }
-                None => {
-                    write!(
-                        f,
-                        "{}\nID: {}\nApi type: {}\nModels: {}",
-                        p.name,
-                        p.id,
-                        p.npm,
-                        p.models.len()
-                    )
-                }
-            },
-            Resultado::Model(m) => write!(
-                f,
-                "{}\nID: {}\nReasoning: {}\nTool call: {}\nContext limit: {}\nOutput limit: {}\n Reasoning options: {}",
-                m.name,
-                m.id,
-                m.reasoning,
-                m.tool_call,
-                m.limit.context,
-                m.limit.output,
-                serde_json::to_string_pretty(&m.reasoning_options)
-                    .unwrap_or_else(|_| "Error".into())
-            ),
-        }
-    }
+/// Lee una línea de stdin mostrando un prompt.
+fn read_line(prompt: &str) -> std::io::Result<String> {
+    print!("{}", prompt);
+    std::io::stdout().flush()?;
+    let mut linea = String::new();
+    std::io::stdin().lock().read_line(&mut linea)?;
+    Ok(linea.trim().to_string())
 }
 
-fn get_vc_vendors() -> Result<VCVendors> {
-    let vcv_json = format!(
-        "/home/{}/.config/Code/User/chatLanguageModels.json",
-        env::var("USER").unwrap()
-    );
-    let file_content = std::fs::read_to_string(vcv_json)
-        .context("Fallo al leer el archivo chatLanguageModels.json")?;
-    let vendors: VCVendors = serde_json::from_str(&file_content)
-        .context("Fallo al parsear el archivo chatLanguageModels.json")?;
-    Ok(vendors)
+/// Filtra los modelos de un proveedor según uno o varios patrones separados por coma.
+fn filter_models<'a>(models: &'a HashMap<String, Model>, patrones: &str) -> Vec<&'a Model> {
+    let mut encontrados: Vec<&'a Model> = Vec::new();
+    let mut vistos: HashMap<&str, bool> = HashMap::new();
+
+    for patron in patrones.split(',') {
+        let patron = patron.trim();
+        if patron.is_empty() {
+            continue;
+        }
+        for (id, modelo) in models {
+            if matches_pattern(id, patron) && !vistos.contains_key(id.as_str()) {
+                vistos.insert(id.as_str(), true);
+                encontrados.push(modelo);
+            }
+        }
+    }
+
+    encontrados
 }
 
 #[tokio::main]
 async fn main() {
-    let args: Vec<String> = env::args().collect();
-    let result = handler(&args).await.unwrap();
-    for item in result {
-        println!("{}", item);
+    if let Err(e) = run().await {
+        eprintln!("Error: {}", e);
+        std::process::exit(1);
     }
+}
+
+async fn run() -> Result<()> {
+    // 1. Obtener proveedores desde la API
+    let providers = get_providers().await?;
+
+    // 2. Listar proveedores y pedir al usuario que elija uno
+    println!("Proveedores disponibles:");
+    for (id, proveedor) in &providers {
+        println!(
+            "  {} - {} ({} modelos)",
+            id,
+            proveedor.name,
+            proveedor.models.len()
+        );
+    }
+
+    let provider_id =
+        read_line("\nSelecciona el ID del proveedor: ").context("Fallo al leer la entrada")?;
+    let proveedor = providers
+        .get(&provider_id)
+        .with_context(|| format!("Proveedor no encontrado: {}", provider_id))?;
+
+    // 3. Mostrar modelos disponibles
+    println!("\nModelos disponibles en {}:", proveedor.name);
+    for (id, modelo) in &proveedor.models {
+        println!("  {} - {}", id, modelo.name);
+    }
+
+    // 4. Pedir el/los modelos con notación wildcard
+    let entrada =
+        read_line("\nIntroduce el ID del modelo o un patrón con * (varios separados por coma): ")
+            .context("Fallo al leer la entrada")?;
+
+    let url = proveedor.api.as_deref().unwrap_or("");
+    let seleccionados = filter_models(&proveedor.models, &entrada);
+
+    if seleccionados.is_empty() {
+        println!("No se encontraron modelos que coincidan con: {}", entrada);
+    } else {
+        let json = serde_json::to_string_pretty(
+            &seleccionados
+                .iter()
+                .map(|m| m.to_vsc_model(url))
+                .collect::<Vec<VCModel>>(),
+        )?;
+        println!("{}", json);
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn test_get_providers() {
-        let providers = get_providers().await.unwrap();
-        assert!(!providers.is_empty());
-    }
-
-    #[tokio::test]
-    async fn test_handler_providers() {
-        let args = vec!["vmm".to_string(), "providers".to_string()];
-        let result = handler(&args).await;
-        assert!(result.is_ok());
-        let result = result.unwrap();
-        assert!(!result.is_empty());
-    }
-
-    #[tokio::test]
-    async fn test_handler_unknown_provider() {
-        let args = vec![
-            "vmm".to_string(),
-            "providers".to_string(),
-            "unknown_provider".to_string(),
-        ];
-        let result = handler(&args).await;
-        assert!(result.is_err());
-    }
-
-    #[tokio::test]
-    async fn test_handler_known_provider() {
-        let args = vec![
-            "vmm".to_string(),
-            "providers".to_string(),
-            "nvidia".to_string(),
-        ];
-        let result = handler(&args).await;
-        assert!(result.is_ok());
+    #[test]
+    fn test_matches_pattern_exact() {
+        assert!(matches_model("nvidia/llama-3.1", "nvidia/llama-3.1"));
+        assert!(!matches_model("nvidia/llama-3.1", "nvidia/llama-3"));
     }
 
     #[test]
-    fn test_get_vc_vendors() {
-        let vendors = get_vc_vendors().unwrap();
-        assert!(!vendors.is_empty());
+    fn test_matches_pattern_starts_with() {
+        assert!(matches_model("nvidia/llama-3.1", "nvidia*"));
+        assert!(!matches_model("meta/llama-3.1", "nvidia*"));
+    }
+
+    #[test]
+    fn test_matches_pattern_ends_with() {
+        assert!(matches_model("nvidia/llama-3.1", "*llama-3.1"));
+        assert!(!matches_model("nvidia/nemotron", "*llama-3.1"));
+    }
+
+    #[test]
+    fn test_matches_pattern_contains() {
+        assert!(matches_model("nvidia/llama-3.1", "*llama*"));
+        assert!(!matches_model("meta/llama-3.1", "*nemotron*"));
+    }
+
+    #[test]
+    fn test_matches_pattern_wildcard_only() {
+        assert!(matches_model("cualquier/id", "*"));
+    }
+
+    fn matches_model(id: &str, pattern: &str) -> bool {
+        matches_pattern(id, pattern)
+    }
+
+    #[test]
+    fn test_to_vsc_model() {
+        let modelo = Model {
+            id: "nvidia/llama-3.1".to_string(),
+            name: "Llama 3.1".to_string(),
+            reasoning: true,
+            tool_call: true,
+            limit: ModelLimit {
+                context: 128000,
+                output: 4096,
+            },
+            reasoning_options: None,
+            status: None,
+        };
+        let vcm = modelo.to_vsc_model("https://api.nvidia.com");
+        assert_eq!(vcm.id, "nvidia/llama-3.1");
+        assert_eq!(vcm.name, "Llama 3.1");
+        assert_eq!(vcm.url, "https://api.nvidia.com");
+        assert!(vcm.tool_calling);
+        assert!(vcm.vision);
+        assert!(vcm.thinking);
+        assert_eq!(vcm.max_input_tokens, 128000);
+        assert_eq!(vcm.max_output_tokens, 4096);
+        assert_eq!(vcm.supports_reasoning_effort, None);
     }
 }
