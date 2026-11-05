@@ -157,30 +157,6 @@ async fn get_providers() -> Result<HashMap<String, Provider>> {
     Ok(providers)
 }
 
-/// Indica si un ID de modelo coincide con un patrón.
-///
-/// Soporta los siguientes comodines con `*`:
-/// - `*id`   -> termina con `id`
-/// - `id*`   -> empieza con `id`
-/// - `*id*`  -> contiene `id`
-/// - `id`    -> coincidencia exacta
-fn matches_pattern(id: &str, pattern: &str) -> bool {
-    let starts_star = pattern.starts_with('*');
-    let ends_star = pattern.ends_with('*');
-    let core = pattern.trim_matches('*');
-
-    if core.is_empty() {
-        return true;
-    }
-
-    match (starts_star, ends_star) {
-        (true, true) => id.contains(core),
-        (true, false) => id.ends_with(core),
-        (false, true) => id.starts_with(core),
-        (false, false) => id == core,
-    }
-}
-
 /// Lee una línea de stdin mostrando un prompt.
 fn read_line(prompt: &str) -> std::io::Result<String> {
     print!("{}", prompt);
@@ -191,24 +167,79 @@ fn read_line(prompt: &str) -> std::io::Result<String> {
 }
 
 /// Filtra los modelos de un proveedor según uno o varios patrones separados por coma.
+///
+/// - Omite modelos con status "deprecated".
+/// - Busca tanto por ID como por nombre del modelo.
+/// - Comparación case insensitive.
+/// - Soporta comodines `*`:
+///   - `*id`   -> termina con `id`
+///   - `id*`   -> empieza con `id`
+///   - `*id*`  -> contiene `id`
+///   - `id`    -> coincidencia exacta
 fn filter_models<'a>(models: &'a HashMap<String, Model>, patrones: &str) -> Vec<&'a Model> {
     let mut encontrados: Vec<&'a Model> = Vec::new();
     let mut vistos: HashMap<&str, bool> = HashMap::new();
+    let lower_patrones: Vec<String> = patrones
+        .split(',')
+        .map(|p| p.trim().to_lowercase())
+        .filter(|p| !p.is_empty())
+        .collect();
 
-    for patron in patrones.split(',') {
-        let patron = patron.trim();
-        if patron.is_empty() {
+    if lower_patrones.is_empty() {
+        return encontrados;
+    }
+
+    for (id, modelo) in models {
+        // Omitir modelos deprecated
+        if let Some(status) = &modelo.status
+            && status == "deprecated"
+        {
             continue;
         }
-        for (id, modelo) in models {
-            if matches_pattern(id, patron) && !vistos.contains_key(id.as_str()) {
-                vistos.insert(id.as_str(), true);
-                encontrados.push(modelo);
-            }
+
+        // Evitar duplicados
+        if vistos.contains_key(id.as_str()) {
+            continue;
+        }
+
+        let id_lower = id.to_lowercase();
+        let nombre_lower = modelo.name.to_lowercase();
+
+        let coincide = lower_patrones.iter().any(|patron| {
+            match_id_or_name(&id_lower, patron) || match_id_or_name(&nombre_lower, patron)
+        });
+
+        if coincide {
+            vistos.insert(id.as_str(), true);
+            encontrados.push(modelo);
         }
     }
 
     encontrados
+}
+
+/// Indica si un ID o nombre (ya en minúsculas) coincide con un patrón (ya en minúsculas).
+///
+/// Soporta los siguientes comodines con `*`:
+/// - `*id`   -> termina con `id`
+/// - `id*`   -> empieza con `id`
+/// - `*id*`  -> contiene `id`
+/// - `id`    -> coincidencia exacta
+fn match_id_or_name(value: &str, patron: &str) -> bool {
+    let starts_star = patron.starts_with('*');
+    let ends_star = patron.ends_with('*');
+    let core = patron.trim_matches('*');
+
+    if core.is_empty() {
+        return true;
+    }
+
+    match (starts_star, ends_star) {
+        (true, true) => value.contains(core),
+        (true, false) => value.ends_with(core),
+        (false, true) => value.starts_with(core),
+        (false, false) => value == core,
+    }
 }
 
 #[tokio::main]
@@ -240,16 +271,22 @@ async fn run() -> Result<()> {
         .get(&provider_id)
         .with_context(|| format!("Proveedor no encontrado: {}", provider_id))?;
 
-    // 3. Mostrar modelos disponibles
+    // 3. Mostrar modelos disponibles (sin deprecated)
     println!("\nModelos disponibles en {}:", proveedor.name);
     for (id, modelo) in &proveedor.models {
+        if let Some(status) = &modelo.status
+            && status == "deprecated"
+        {
+            continue;
+        }
         println!("  {} - {}", id, modelo.name);
     }
 
     // 4. Pedir el/los modelos con notación wildcard
-    let entrada =
-        read_line("\nIntroduce el ID del modelo o un patrón con * (varios separados por coma): ")
-            .context("Fallo al leer la entrada")?;
+    let entrada = read_line(
+        "\nIntroduce el ID o nombre del modelo, o un patrón con * (varios separados por coma): ",
+    )
+    .context("Fallo al leer la entrada")?;
 
     let url = proveedor.api.as_deref().unwrap_or("");
     let seleccionados = filter_models(&proveedor.models, &entrada);
@@ -274,36 +311,109 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_matches_pattern_exact() {
-        assert!(matches_model("nvidia/llama-3.1", "nvidia/llama-3.1"));
-        assert!(!matches_model("nvidia/llama-3.1", "nvidia/llama-3"));
+    fn test_match_id_or_name_exact() {
+        assert!(match_id_or_name("nvidia/llama-3.1", "nvidia/llama-3.1"));
+        assert!(!match_id_or_name("nvidia/llama-3.1", "nvidia/llama-3"));
     }
 
     #[test]
-    fn test_matches_pattern_starts_with() {
-        assert!(matches_model("nvidia/llama-3.1", "nvidia*"));
-        assert!(!matches_model("meta/llama-3.1", "nvidia*"));
+    fn test_match_id_or_name_starts_with() {
+        assert!(match_id_or_name("nvidia/llama-3.1", "nvidia*"));
+        assert!(!match_id_or_name("meta/llama-3.1", "nvidia*"));
     }
 
     #[test]
-    fn test_matches_pattern_ends_with() {
-        assert!(matches_model("nvidia/llama-3.1", "*llama-3.1"));
-        assert!(!matches_model("nvidia/nemotron", "*llama-3.1"));
+    fn test_match_id_or_name_ends_with() {
+        assert!(match_id_or_name("nvidia/llama-3.1", "*llama-3.1"));
+        assert!(!match_id_or_name("nvidia/nemotron", "*llama-3.1"));
     }
 
     #[test]
-    fn test_matches_pattern_contains() {
-        assert!(matches_model("nvidia/llama-3.1", "*llama*"));
-        assert!(!matches_model("meta/llama-3.1", "*nemotron*"));
+    fn test_match_id_or_name_contains() {
+        assert!(match_id_or_name("nvidia/llama-3.1", "*llama*"));
+        assert!(!match_id_or_name("meta/llama-3.1", "*nemotron*"));
     }
 
     #[test]
-    fn test_matches_pattern_wildcard_only() {
-        assert!(matches_model("cualquier/id", "*"));
+    fn test_match_id_or_name_wildcard_only() {
+        assert!(match_id_or_name("cualquier/id", "*"));
     }
 
-    fn matches_model(id: &str, pattern: &str) -> bool {
-        matches_pattern(id, pattern)
+    #[test]
+    fn test_match_id_or_name_case_insensitive() {
+        // Ambos parámetros ya pasados en minúsculas (como lo hace filter_models internamente)
+        assert!(match_id_or_name("nvidia/llama-3.1", "nvidia/llama-3.1"));
+        assert!(match_id_or_name("nvidia/llama-3.1", "*llama*"));
+        assert!(match_id_or_name("nvidia/llama-3.1", "nvidia*"));
+        assert!(match_id_or_name("nvidia/llama-3.1", "*llama-3.1"));
+    }
+
+    #[test]
+    fn test_filter_models_excludes_deprecated() {
+        let mut models: HashMap<String, Model> = HashMap::new();
+        models.insert(
+            "nvidia/llama-3.1".to_string(),
+            Model {
+                id: "nvidia/llama-3.1".to_string(),
+                name: "Llama 3.1".to_string(),
+                reasoning: false,
+                tool_call: false,
+                limit: ModelLimit {
+                    context: 4096,
+                    output: 2048,
+                },
+                reasoning_options: None,
+                status: None,
+            },
+        );
+        models.insert(
+            "nvidia/old-model".to_string(),
+            Model {
+                id: "nvidia/old-model".to_string(),
+                name: "Old Model".to_string(),
+                reasoning: false,
+                tool_call: false,
+                limit: ModelLimit {
+                    context: 2048,
+                    output: 1024,
+                },
+                reasoning_options: None,
+                status: Some("deprecated".to_string()),
+            },
+        );
+
+        let resultado = filter_models(&models, "*");
+        assert_eq!(resultado.len(), 1);
+        assert_eq!(resultado[0].id, "nvidia/llama-3.1");
+    }
+
+    #[test]
+    fn test_filter_models_matches_by_name() {
+        let mut models: HashMap<String, Model> = HashMap::new();
+        models.insert(
+            "nvidia/llama-3.1".to_string(),
+            Model {
+                id: "nvidia/llama-3.1".to_string(),
+                name: "Llama Grande".to_string(),
+                reasoning: false,
+                tool_call: false,
+                limit: ModelLimit {
+                    context: 4096,
+                    output: 2048,
+                },
+                reasoning_options: None,
+                status: None,
+            },
+        );
+
+        // Buscar por nombre con wildcard
+        let resultado = filter_models(&models, "*grande*");
+        assert_eq!(resultado.len(), 1);
+        assert_eq!(resultado[0].id, "nvidia/llama-3.1");
+
+        // Buscar por nombre exacto case insensitive
+        let resultado = filter_models(&models, "llama grande");
+        assert_eq!(resultado.len(), 1);
     }
 
     #[test]
