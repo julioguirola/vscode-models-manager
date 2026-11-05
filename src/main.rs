@@ -2,11 +2,14 @@ use anyhow::{Context, Result};
 use reqwest::get;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::fs;
 use std::io::{BufRead, Write};
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const API_URL: &str = "https://models.dev/api.json";
 
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Serialize, Debug)]
 struct Provider {
     id: String,
     npm: String,
@@ -15,7 +18,7 @@ struct Provider {
     api: Option<String>,
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 struct Model {
     id: String,
     name: String,
@@ -68,25 +71,89 @@ impl Model {
     }
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 struct ReasoningOptions {
     #[serde(rename = "type")]
     tipo: String,
     values: Option<Vec<Option<String>>>,
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 struct ModelLimit {
     context: u32,
     output: u32,
 }
 
+/// Ruta del directorio de caché: ~/.cache/vmm/
+fn cache_dir() -> Result<PathBuf> {
+    let home = dirs::home_dir().context("No se pudo encontrar el directorio home")?;
+    Ok(home.join(".cache").join("vmm"))
+}
+
+/// Ruta del archivo de caché: ~/.cache/vmm/models.json
+fn cache_file() -> Result<PathBuf> {
+    Ok(cache_dir()?.join("models.json"))
+}
+
+/// Tiempo de vida del caché: 1 día
+const CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Devuelve el tiempo actual en segundos desde UNIX_EPOCH
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+/// Devuelve el tiempo de modificación del archivo de caché en segundos, o 0 si no existe
+fn cache_mtime_secs() -> u64 {
+    match fs::metadata(cache_file().unwrap_or_else(|_| PathBuf::new())) {
+        Ok(meta) => match meta.modified() {
+            Ok(t) => match t.duration_since(UNIX_EPOCH) {
+                Ok(d) => d.as_secs(),
+                Err(_) => 0,
+            },
+            Err(_) => 0,
+        },
+        Err(_) => 0,
+    }
+}
+
+/// Intenta leer y parsear el caché desde ~/.cache/vmm/models.json
+fn read_cache() -> Result<HashMap<String, Provider>> {
+    let content = fs::read_to_string(cache_file()?).context("Fallo al leer el archivo de caché")?;
+    let providers: HashMap<String, Provider> =
+        serde_json::from_str(&content).context("Fallo al parsear el caché")?;
+    Ok(providers)
+}
+
+/// Guarda los proveedores en el caché ~/.cache/vmm/models.json
+fn write_cache(providers: &HashMap<String, Provider>) -> Result<()> {
+    let dir = cache_dir()?;
+    fs::create_dir_all(&dir).context("Fallo al crear el directorio de caché")?;
+    let content =
+        serde_json::to_string_pretty(providers).context("Fallo al serializar el caché")?;
+    fs::write(cache_file()?, content).context("Fallo al escribir el archivo de caché")?;
+    Ok(())
+}
+
 async fn get_providers() -> Result<HashMap<String, Provider>> {
+    // Si el caché existe y no ha expirado (menos de 24h), usarlo
+    if cache_mtime_secs() > 0 && (now_secs() - cache_mtime_secs()) < CACHE_TTL.as_secs() {
+        return read_cache();
+    }
+
+    // Descargar desde la API
     let providers: HashMap<String, Provider> = get(API_URL)
         .await?
         .json::<HashMap<String, Provider>>()
         .await
         .context("Fallo al obtener proveedores")?;
+
+    // Guardar en caché
+    write_cache(&providers).context("Fallo al guardar el caché")?;
+
     Ok(providers)
 }
 
